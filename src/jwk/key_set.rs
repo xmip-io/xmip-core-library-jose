@@ -46,7 +46,7 @@ impl KeySet {
             .and_then(Value::as_array)
             .ok_or_else(|| JoseError::new("the JWKS has no `keys` array"))?;
 
-        let mut keys = Vec::new();
+        let mut keys = Vec::with_capacity(listed.len());
         for entry in listed {
             if entry.get("use").and_then(Value::as_str) == Some("enc") {
                 continue;
@@ -89,40 +89,40 @@ impl KeySet {
         input: &[u8],
         signature: &[u8],
     ) -> Result<()> {
-        let candidates: Vec<&Key> = match key_id {
-            Some(id) => {
-                let key = self
-                    .keys
-                    .iter()
-                    .find(|key| key.id() == Some(id))
-                    .ok_or_else(|| {
-                        JoseError::new(format!(
-                            "the node holds no key '{id}': its issuer may have rotated its keys"
-                        ))
-                    })?;
-                if key.algorithm() != algorithm {
-                    return Err(JoseError::new(format!(
-                        "the key '{id}' serves {} and the token is signed {}",
-                        key.algorithm().name(),
-                        algorithm.name()
-                    )));
-                }
-                vec![key]
+        let verified = if let Some(id) = key_id {
+            let key = self
+                .keys
+                .iter()
+                .find(|key| key.id() == Some(id))
+                .ok_or_else(|| {
+                    JoseError::new(format!(
+                        "the node holds no key '{id}': its issuer may have rotated its keys"
+                    ))
+                })?;
+            if key.algorithm() != algorithm {
+                return Err(JoseError::new(format!(
+                    "the key '{id}' serves {} and the token is signed {}",
+                    key.algorithm().name(),
+                    algorithm.name()
+                )));
             }
-            None => self
+            key.verifies(input, signature)
+        } else {
+            let mut serving = self
                 .keys
                 .iter()
                 .filter(|key| key.algorithm() == algorithm)
-                .collect(),
+                .peekable();
+            if serving.peek().is_none() {
+                return Err(JoseError::new(format!(
+                    "the node holds no {} key and the token names none",
+                    algorithm.name()
+                )));
+            }
+            serving.any(|key| key.verifies(input, signature))
         };
-        if candidates.is_empty() {
-            return Err(JoseError::new(format!(
-                "the node holds no {} key and the token names none",
-                algorithm.name()
-            )));
-        }
 
-        if candidates.iter().any(|key| key.verifies(input, signature)) {
+        if verified {
             Ok(())
         } else {
             Err(JoseError::new(format!(
@@ -139,7 +139,8 @@ mod tests {
     use crate::jwk::tests::{published, signed, signing_key};
 
     fn set(entries: &[String]) -> KeySet {
-        KeySet::from_jwks(&format!(r#"{{"keys":[{}]}}"#, entries.join(","))).expect("set")
+        KeySet::from_jwks(&format!(r#"{{"keys":[{}]}}"#, entries.join(",")))
+            .expect("published P-256 keys should make a set")
     }
 
     #[test]
@@ -160,7 +161,7 @@ mod tests {
         );
         let failure = set
             .verify(Algorithm::Es256, Some("e1"), b"other", &signature)
-            .expect_err("refused");
+            .expect_err("a signature over other input should be refused");
         assert!(failure.message.contains("does not verify"), "{failure}");
     }
 
@@ -182,13 +183,13 @@ mod tests {
 
         let missing = set
             .verify(Algorithm::Es256, Some("e2"), b"input", b"sig")
-            .expect_err("refused");
+            .expect_err("a key the set lacks should be refused");
         let mismatched = set
             .verify(Algorithm::Rs256, Some("e1"), b"input", b"sig")
-            .expect_err("refused");
+            .expect_err("a key of another algorithm should be refused");
         let none = set
             .verify(Algorithm::Hs256, None, b"input", b"sig")
-            .expect_err("refused");
+            .expect_err("an algorithm no key serves should be refused");
 
         assert!(missing.message.contains("no key 'e2'"), "{missing}");
         assert!(missing.message.contains("rotated"), "{missing}");
@@ -210,17 +211,18 @@ mod tests {
     #[test]
     fn a_set_with_nothing_usable_or_no_keys_array_does_not_load() {
         let unusable = r#"{"keys":[{"kty":"oct","k":"AA"},{"kty":"RSA","use":"enc"}]}"#;
-        let failure = KeySet::from_jwks(unusable).expect_err("refused");
+        let refused = "the set should not load";
+        let failure = KeySet::from_jwks(unusable).expect_err(refused);
         assert!(
             failure.message.contains("no RSA or P-256 signing key"),
             "{failure}"
         );
 
-        let failure = KeySet::from_jwks(r#"{"issuer":"x"}"#).expect_err("refused");
+        let failure = KeySet::from_jwks(r#"{"issuer":"x"}"#).expect_err(refused);
         assert!(failure.message.contains("`keys`"), "{failure}");
 
         let short = r#"{"keys":[{"kty":"EC","crv":"P-256","x":"AQ","y":"AQ"}]}"#;
-        let failure = KeySet::from_jwks(short).expect_err("refused");
+        let failure = KeySet::from_jwks(short).expect_err(refused);
         assert!(failure.message.contains("thirty-two"), "{failure}");
     }
 }
