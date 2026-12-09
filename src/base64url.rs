@@ -15,6 +15,11 @@ use crate::{JoseError, Result};
 /// # Errors
 ///
 /// Where the text is padded or is not base64url.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the decoder's refusal quotes a short text, and a token's part may be a bearer \
+              secret's: the part is named instead"
+)]
 pub fn decode(text: &str, what: &str) -> Result<Vec<u8>> {
     if text.contains('=') {
         return Err(JoseError::new(format!(

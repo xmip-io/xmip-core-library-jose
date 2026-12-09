@@ -96,6 +96,10 @@ impl Key {
     /// # Errors
     ///
     /// Where the text is not an RSA public key in PEM.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "aws-lc-rs's rejection says only that the key is unusable, which the refusal says"
+    )]
     pub fn rsa_pem(id: Option<&str>, pem: &str) -> Result<Self> {
         let refused = || JoseError::new("the RSA key is not a public key in PEM");
         let info = public_key_info(pem).ok_or_else(refused)?;
@@ -110,6 +114,10 @@ impl Key {
     /// # Errors
     ///
     /// Where the pair is not a usable RSA key.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "aws-lc-rs's rejection says only that the key is unusable, which the refusal says"
+    )]
     pub fn rsa_components(id: Option<&str>, modulus: &[u8], exponent: &[u8]) -> Result<Self> {
         let parsed = RsaPublicKeyComponents {
             n: modulus,
@@ -126,6 +134,11 @@ impl Key {
     ///
     /// Where the text is not a P-256 public key in PEM, its point
     /// uncompressed.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the certificate reader's refusal is about a certificate; the key's says what \
+                  the text is not"
+    )]
     pub fn p256_pem(id: Option<&str>, pem: &str) -> Result<Self> {
         let refused = || JoseError::new("the P-256 key is not a public key in PEM");
         let info = public_key_info(pem).ok_or_else(refused)?;
@@ -157,6 +170,11 @@ impl Key {
     ///
     /// Where the bytes are not an uncompressed point, or the point is not on
     /// the curve.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "aws-lc-rs's rejection says only that the point is unusable, which the refusal \
+                  says"
+    )]
     pub fn p256_point(id: Option<&str>, point: &[u8]) -> Result<Self> {
         if point.len() != 65 || point.first() != Some(&4) {
             return Err(JoseError::new("the key is not an uncompressed P-256 point"));
@@ -280,8 +298,9 @@ impl Key {
         Some(encode_url_unpadded(&canonical.finish()))
     }
 
+    /// `x` and `y`, the two halves of the point after its `0x04`.
     fn coordinates(&self) -> Option<(&[u8], &[u8])> {
-        self.point().map(|point| (&point[1..33], &point[33..]))
+        self.point()?.get(1..)?.split_at_checked(32)
     }
 }
 
@@ -300,6 +319,10 @@ fn member(jwk: &Value, name: &str) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test cuts the point and signature it made itself; a short one fails the test"
+)]
 mod tests {
     use super::*;
     use aws_lc_rs::encoding::AsDer as _;
