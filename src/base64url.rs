@@ -15,6 +15,11 @@ use crate::{JoseError, Result};
 /// # Errors
 ///
 /// Where the text is padded or is not base64url.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the decoder's refusal quotes a short text, and a token's part may be a bearer \
+              secret's: the part is named instead"
+)]
 pub fn decode(text: &str, what: &str) -> Result<Vec<u8>> {
     if text.contains('=') {
         return Err(JoseError::new(format!(
@@ -30,17 +35,20 @@ mod tests {
 
     #[test]
     fn a_part_is_read_unpadded_and_padding_or_a_stranger_is_refused_by_name() {
-        assert_eq!(decode("aGk", "the part").expect("unpadded"), b"hi");
-        assert_eq!(decode("", "the part").expect("empty"), b"");
+        let unpadded = "unpadded base64url should decode";
+        assert_eq!(decode("aGk", "the part").expect(unpadded), b"hi");
+        assert_eq!(decode("", "the part").expect(unpadded), b"");
 
-        let padded = decode("aGk=", "the JWS header").expect_err("padded");
+        let refused = "padding should be refused";
+        let padded = decode("aGk=", "the JWS header").expect_err(refused);
         assert!(
             padded.message.starts_with("the JWS header is padded"),
             "{padded}"
         );
-        let lax = decode("aGk====", "the JWS header").expect_err("padded");
+        let lax = decode("aGk====", "the JWS header").expect_err(refused);
         assert!(lax.message.contains("padded"), "{lax}");
-        let standard = decode("a+k/", "the signature").expect_err("not base64url");
+        let standard =
+            decode("a+k/", "the signature").expect_err("the standard alphabet should be refused");
         assert_eq!(standard.message, "the signature is not base64url");
     }
 }

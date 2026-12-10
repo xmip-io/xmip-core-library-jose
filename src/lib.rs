@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// A Party's tokens and keys are read here: every offset, length and index is
+// checked and refused when it does not fit, never wrapped or a panic.
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! JOSE for Xmip, one copy: the JSON Web Signature (RFC 7515), the JSON Web
 //! Token (RFC 7519) and the JSON Web Key (RFC 7517), read, written and

@@ -43,7 +43,10 @@ impl Token {
     /// One numeric claim — a `NumericDate`, `exp`, `nbf`, `iat` — as whole
     /// seconds; a fraction is dropped.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a NumericDate's fraction is dropped, and one past i64 saturates"
+    )]
     pub fn numeric_claim(&self, name: &str) -> Option<i64> {
         let value = self.claims.get(name)?;
         value
@@ -115,6 +118,8 @@ mod tests {
     use super::*;
     use codec::base64::encode_url_unpadded;
 
+    const READ: &str = "a compact token of three good parts should read";
+
     fn token(header: &str, claims: &str) -> String {
         format!(
             "{}.{}.{}",
@@ -131,7 +136,7 @@ mod tests {
             r#"{"iss":"https://issuer.example","sub":"party-x","aud":"xmip",
                 "exp":1700000300,"nbf":1700000000,"iat":1699999990,"jti":"t-1"}"#,
         );
-        let read = Token::read(&text).expect("three parts");
+        let read = Token::read(&text).expect(READ);
 
         assert_eq!(read.jws.algorithm(), Some("HS256"));
         assert_eq!(read.jws.key_id(), Some("k1"));
@@ -148,11 +153,12 @@ mod tests {
 
     #[test]
     fn a_token_without_three_parts_or_with_a_bad_part_is_refused_by_name() {
-        let failure = Token::read("only.two").expect_err("two parts");
+        let failure = Token::read("only.two").expect_err("two parts should be refused");
         assert!(failure.message.contains("three parts"), "{failure}");
 
         let header = encode_url_unpadded(br#"{"alg":"none"}"#);
-        let failure = Token::read(&format!("{header}.b!!.aQ")).expect_err("not base64url");
+        let failure = Token::read(&format!("{header}.b!!.aQ"))
+            .expect_err("a payload not base64url should be refused");
         assert!(failure.message.contains("payload"), "{failure}");
     }
 
@@ -162,7 +168,7 @@ mod tests {
             r#"{"alg":"none"}"#,
             r#"{"exp":1700000000,"aud":["a","b"],"scope":"read","nested":{"sub":"no"}}"#,
         );
-        let read = Token::read(&text).expect("three parts");
+        let read = Token::read(&text).expect(READ);
 
         assert_eq!(read.numeric_claim("exp"), Some(1_700_000_000));
         assert_eq!(read.strings_claim("aud"), ["a", "b"]);
@@ -173,7 +179,7 @@ mod tests {
     #[test]
     fn an_escaped_string_claim_is_unescaped() {
         let text = token(r#"{"alg":"none"}"#, "{\"sub\":\"a\\\"b\\u0041\"}");
-        let read = Token::read(&text).expect("three parts");
+        let read = Token::read(&text).expect(READ);
 
         assert_eq!(read.claim("sub"), Some("a\"bA"));
     }
@@ -181,7 +187,7 @@ mod tests {
     #[test]
     fn every_json_escape_is_undone_and_a_surrogate_pair_is_one_character() {
         let escaped = "{\"sub\":\"\\b\\f\\n\\r\\t\\/\\\\\\u00e9\\ud83d\\ude00\"}";
-        let read = Token::read(&token(r#"{"alg":"none"}"#, escaped)).expect("three parts");
+        let read = Token::read(&token(r#"{"alg":"none"}"#, escaped)).expect(READ);
 
         assert_eq!(
             read.claim("sub"),
@@ -194,7 +200,7 @@ mod tests {
     #[test]
     fn a_member_name_is_matched_after_its_escapes_are_undone() {
         let text = token("{\"\\u0061lg\":\"none\"}", "{\"s\\u0075b\":\"party-x\"}");
-        let read = Token::read(&text).expect("three parts");
+        let read = Token::read(&text).expect(READ);
 
         assert_eq!(read.jws.algorithm(), Some("none"));
         assert_eq!(read.subject(), Some("party-x"));
@@ -206,7 +212,9 @@ mod tests {
             "{\"sub\":\"party-x\",\"sub\":\"admin\"}",
             "{\"sub\":\"party-x\",\"\\u0073ub\":\"admin\"}",
         ] {
-            let failure = Token::read(&token(r#"{"alg":"none"}"#, claims)).expect_err(claims);
+            let Err(failure) = Token::read(&token(r#"{"alg":"none"}"#, claims)) else {
+                panic!("{claims} should be refused");
+            };
             assert!(failure.message.contains("twice"), "{failure}");
             assert!(failure.message.contains("claims set"), "{failure}");
         }
@@ -220,7 +228,7 @@ mod tests {
             r#"{"alg":"none"}"#,
             r#"{"aud":["a",1],"exp":1700000000.9,"sub":7}"#,
         );
-        let read = Token::read(&text).expect("three parts");
+        let read = Token::read(&text).expect(READ);
 
         assert_eq!(read.audience(), [] as [&str; 0]);
         assert_eq!(read.expiry(), Some(1_700_000_000));

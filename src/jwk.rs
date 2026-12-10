@@ -23,7 +23,7 @@ use aws_lc_rs::signature::{
     ECDSA_P256_SHA256_FIXED, ParsedPublicKey, RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents,
 };
 use codec::base64::encode_url_unpadded;
-use codec::digest::{HmacSha256, sha256};
+use codec::digest::{HmacSha256, Sha256};
 use serde_json::{Map, Value};
 use std::fmt;
 
@@ -52,15 +52,14 @@ pub struct Key {
     material: Material,
 }
 
-// The material is a secret or a public key of many bytes; neither belongs in
-// a log line. The id and the algorithm say which key this is.
-#[allow(clippy::missing_fields_in_debug)]
+/// The material is a secret or a public key of many bytes; neither belongs
+/// in a log line. The id and the algorithm say which key this is.
 impl fmt::Debug for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Key")
             .field("id", &self.id)
             .field("algorithm", &self.algorithm().name())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -97,6 +96,10 @@ impl Key {
     /// # Errors
     ///
     /// Where the text is not an RSA public key in PEM.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "aws-lc-rs's rejection says only that the key is unusable, which the refusal says"
+    )]
     pub fn rsa_pem(id: Option<&str>, pem: &str) -> Result<Self> {
         let refused = || JoseError::new("the RSA key is not a public key in PEM");
         let info = public_key_info(pem).ok_or_else(refused)?;
@@ -111,6 +114,10 @@ impl Key {
     /// # Errors
     ///
     /// Where the pair is not a usable RSA key.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "aws-lc-rs's rejection says only that the key is unusable, which the refusal says"
+    )]
     pub fn rsa_components(id: Option<&str>, modulus: &[u8], exponent: &[u8]) -> Result<Self> {
         let parsed = RsaPublicKeyComponents {
             n: modulus,
@@ -127,6 +134,11 @@ impl Key {
     ///
     /// Where the text is not a P-256 public key in PEM, its point
     /// uncompressed.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the certificate reader's refusal is about a certificate; the key's says what \
+                  the text is not"
+    )]
     pub fn p256_pem(id: Option<&str>, pem: &str) -> Result<Self> {
         let refused = || JoseError::new("the P-256 key is not a public key in PEM");
         let info = public_key_info(pem).ok_or_else(refused)?;
@@ -145,7 +157,10 @@ impl Key {
         if x.len() != 32 || y.len() != 32 {
             return Err(JoseError::new("a P-256 coordinate is thirty-two bytes"));
         }
-        Self::p256_point(id, &[&[4][..], x, y].concat())
+        let mut point = [4; 65];
+        point[1..33].copy_from_slice(x);
+        point[33..].copy_from_slice(y);
+        Self::p256_point(id, &point)
     }
 
     /// A P-256 public key from its uncompressed point — `0x04`, then `x`
@@ -155,6 +170,11 @@ impl Key {
     ///
     /// Where the bytes are not an uncompressed point, or the point is not on
     /// the curve.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "aws-lc-rs's rejection says only that the point is unusable, which the refusal \
+                  says"
+    )]
     pub fn p256_point(id: Option<&str>, point: &[u8]) -> Result<Self> {
         if point.len() != 65 || point.first() != Some(&4) {
             return Err(JoseError::new("the key is not an uncompressed P-256 point"));
@@ -263,16 +283,24 @@ impl Key {
     #[must_use]
     pub fn thumbprint(&self) -> Option<String> {
         let (x, y) = self.coordinates()?;
-        let canonical = format!(
-            r#"{{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}}"#,
-            encode_url_unpadded(x),
-            encode_url_unpadded(y)
-        );
-        Some(encode_url_unpadded(&sha256(canonical.as_bytes())))
+        // The canonical members hashed as they are written, never joined.
+        let (x, y) = (encode_url_unpadded(x), encode_url_unpadded(y));
+        let mut canonical = Sha256::new();
+        for piece in [
+            r#"{"crv":"P-256","kty":"EC","x":""#,
+            &x,
+            r#"","y":""#,
+            &y,
+            r#""}"#,
+        ] {
+            canonical.update(piece.as_bytes());
+        }
+        Some(encode_url_unpadded(&canonical.finish()))
     }
 
+    /// `x` and `y`, the two halves of the point after its `0x04`.
     fn coordinates(&self) -> Option<(&[u8], &[u8])> {
-        self.point().map(|point| (&point[1..33], &point[33..]))
+        self.point()?.get(1..)?.split_at_checked(32)
     }
 }
 
@@ -291,21 +319,32 @@ fn member(jwk: &Value, name: &str) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test cuts the point and signature it made itself; a short one fails the test"
+)]
 mod tests {
     use super::*;
     use aws_lc_rs::encoding::AsDer as _;
     use aws_lc_rs::rand::SystemRandom;
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 
+    const POINT: &str = "a key pair's point should be a P-256 key";
+    const P256: &str = "a P-256 JWK should be read as a key";
+    const READ: &str = "a JWK should read";
+    const JSON: &str = "the test's JSON should parse";
+    const DER: &str = "a public key should have a DER form";
+
     /// A P-256 key drawn from the operating system's random source.
     pub(super) fn signing_key() -> EcdsaKeyPair {
-        EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).expect("a key")
+        EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING)
+            .expect("the random source should give a P-256 key")
     }
 
     /// `key`'s ES256 signature over `input`.
     pub(super) fn signed(key: &EcdsaKeyPair, input: &[u8]) -> Vec<u8> {
         key.sign(&SystemRandom::new(), input)
-            .expect("signed")
+            .expect("a P-256 key should sign")
             .as_ref()
             .to_vec()
     }
@@ -323,14 +362,22 @@ mod tests {
     #[test]
     fn a_p256_key_reads_back_from_its_json_with_the_same_thumbprint() {
         let pair = signing_key();
-        let key = Key::p256_point(None, pair.public_key().as_ref()).expect("a point");
-        let json = key.json().expect("a P-256 key is written");
-        let again = Key::read(&json).expect("read").expect("a P-256 key");
+        let key = Key::p256_point(None, pair.public_key().as_ref()).expect(POINT);
+        let json = key.json().expect("a P-256 key should be written");
+        let again = Key::read(&json).expect(READ).expect(P256);
 
         assert_eq!(again, key);
         assert_eq!(again.point(), Some(pair.public_key().as_ref()));
         assert_eq!(key.thumbprint().map(|print| print.len()), Some(43));
         assert_eq!(again.thumbprint(), key.thumbprint());
+        let point = pair.public_key().as_ref();
+        let canonical = format!(
+            r#"{{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}}"#,
+            encode_url_unpadded(&point[1..33]),
+            encode_url_unpadded(&point[33..])
+        );
+        let whole = codec::digest::sha256(canonical.as_bytes());
+        assert_eq!(key.thumbprint(), Some(encode_url_unpadded(&whole)));
         assert!(key.verifies(b"input", &signed(&pair, b"input")));
         assert!(!key.verifies(b"other", &signed(&pair, b"input")));
     }
@@ -338,39 +385,42 @@ mod tests {
     #[test]
     fn a_published_key_keeps_its_kid_and_another_kind_is_not_read() {
         let pair = signing_key();
-        let jwk: Value = serde_json::from_str(&published("e1", &pair)).expect("json");
-        let key = Key::read(&jwk).expect("read").expect("a P-256 key");
+        let jwk: Value = serde_json::from_str(&published("e1", &pair)).expect(JSON);
+        let key = Key::read(&jwk).expect(READ).expect(P256);
 
         assert_eq!(key.id(), Some("e1"));
         assert_eq!(key.algorithm(), Algorithm::Es256);
-        let written = key.json().expect("written");
+        let written = key.json().expect("a P-256 key should be written");
         assert_eq!(written.get("kid").and_then(Value::as_str), Some("e1"));
-        let secret: Value = serde_json::from_str(r#"{"kty":"oct","k":"AA"}"#).expect("json");
-        assert!(Key::read(&secret).expect("passed over").is_none());
-        let other: Value = serde_json::from_str(r#"{"kty":"EC","crv":"P-384"}"#).expect("json");
-        assert!(Key::read(&other).expect("passed over").is_none());
+        let secret: Value = serde_json::from_str(r#"{"kty":"oct","k":"AA"}"#).expect(JSON);
+        assert!(Key::read(&secret).expect(READ).is_none());
+        let other: Value = serde_json::from_str(r#"{"kty":"EC","crv":"P-384"}"#).expect(JSON);
+        assert!(Key::read(&other).expect(READ).is_none());
     }
 
     #[test]
     fn a_point_that_is_short_compressed_or_off_the_curve_is_refused() {
-        let short = Key::p256_coordinates(None, &[1; 31], &[2; 32]).expect_err("refused");
+        let short = Key::p256_coordinates(None, &[1; 31], &[2; 32])
+            .expect_err("a short coordinate should be refused");
         assert!(short.message.contains("thirty-two"), "{short}");
-        let compressed = Key::p256_point(None, &[2; 33]).expect_err("refused");
+        let compressed =
+            Key::p256_point(None, &[2; 33]).expect_err("a compressed point should be refused");
         assert!(compressed.message.contains("uncompressed"), "{compressed}");
-        let off = Key::p256_coordinates(None, &[1; 32], &[2; 32]).expect_err("refused");
+        let off = Key::p256_coordinates(None, &[1; 32], &[2; 32])
+            .expect_err("a point off the curve should be refused");
         assert!(off.message.contains("not on the curve"), "{off}");
         let jwk: Value =
-            serde_json::from_str(r#"{"kty":"EC","crv":"P-256","x":"AQ=="}"#).expect("json");
-        let padded = Key::read(&jwk).expect_err("refused");
+            serde_json::from_str(r#"{"kty":"EC","crv":"P-256","x":"AQ=="}"#).expect(JSON);
+        let padded = Key::read(&jwk).expect_err("a padded member should be refused");
         assert!(padded.message.contains("padded"), "{padded}");
     }
 
     #[test]
     fn a_p256_key_in_pem_verifies_and_an_rsa_pem_is_not_one() {
         let pair = signing_key();
-        let info = pair.public_key().as_der().expect("der");
+        let info = pair.public_key().as_der().expect(DER);
         let pem = codec::pem::encode(PUBLIC_KEY, info.as_ref());
-        let key = Key::p256_pem(Some("e1"), &pem).expect("a key");
+        let key = Key::p256_pem(Some("e1"), &pem).expect(POINT);
 
         assert_eq!(key.point(), Some(pair.public_key().as_ref()));
         assert!(key.verifies(b"input", &signed(&pair, b"input")));
@@ -380,8 +430,8 @@ mod tests {
 
     #[test]
     fn an_rsa_key_from_pem_or_its_components_verifies_rs256() {
-        let pair =
-            aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).expect("a key");
+        let pair = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+            .expect("the random source should give an RSA key");
         let mut signature = vec![0; pair.public_modulus_len()];
         pair.sign(
             &aws_lc_rs::signature::RSA_PKCS1_SHA256,
@@ -389,14 +439,15 @@ mod tests {
             b"input",
             &mut signature,
         )
-        .expect("signed");
-        let info = pair.public_key().as_der().expect("der");
+        .expect("an RSA key should sign");
+        let info = pair.public_key().as_der().expect(DER);
         let pem = codec::pem::encode(PUBLIC_KEY, info.as_ref());
         let parts = aws_lc_rs::rsa::PublicKeyComponents::<Vec<u8>>::from(pair.public_key());
 
+        let usable = "a 2048-bit RSA key should be usable";
         for key in [
-            Key::rsa_pem(None, &pem).expect("from PEM"),
-            Key::rsa_components(Some("r1"), &parts.n, &parts.e).expect("from n and e"),
+            Key::rsa_pem(None, &pem).expect(usable),
+            Key::rsa_components(Some("r1"), &parts.n, &parts.e).expect(usable),
         ] {
             assert_eq!(key.algorithm(), Algorithm::Rs256);
             assert!(key.verifies(b"input", &signature));

@@ -36,7 +36,7 @@ struct MembersVisitor;
 impl<'de> Visitor<'de> for MembersVisitor {
     type Value = Members;
 
-    fn expecting(&self, formatter: &mut core::fmt::Formatter) -> core::fmt::Result {
+    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str("a JSON object whose member names are unique")
     }
 
@@ -68,7 +68,9 @@ mod tests {
             "{\"sub\":\"party-x\",\"sub\":\"admin\"}",
             "{\"sub\":\"party-x\",\"\\u0073ub\":\"admin\"}",
         ] {
-            let failure = read(text.as_bytes(), "the claims set").expect_err(text);
+            let Err(failure) = read(text.as_bytes(), "the claims set") else {
+                panic!("{text} should be refused");
+            };
             assert!(failure.message.contains("twice"), "{failure}");
             assert!(failure.message.starts_with("the claims set"), "{failure}");
         }
@@ -78,7 +80,8 @@ mod tests {
     fn an_array_or_a_cut_object_is_not_an_object() {
         assert!(read(b"[1]", "the header").is_err());
         assert!(read(b"{\"sub\":", "the header").is_err());
-        let read = read(b"{\"\\u0073ub\":\"x\"}", "the header").expect("an object");
+        let read = read(b"{\"\\u0073ub\":\"x\"}", "the header")
+            .expect("an object of unique members should read");
         assert_eq!(read.get("sub").and_then(Value::as_str), Some("x"));
     }
 }

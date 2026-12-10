@@ -113,7 +113,7 @@ impl Jws {
             header: members::read(&protected, "the JWS header")?,
             payload: base64url::decode(payload, "the JWS payload")?,
             signature: base64url::decode(signature, "the JWS signature")?,
-            signing_input: format!("{header}.{payload}"),
+            signing_input: [header, ".", payload].concat(),
         })
     }
 
@@ -177,7 +177,7 @@ pub fn sign_flattened(
     );
     let protected = encode_url_unpadded(Value::Object(header).to_string().as_bytes());
     let payload = encode_url_unpadded(payload);
-    let signature = key.sign(format!("{protected}.{payload}").as_bytes())?;
+    let signature = key.sign([protected.as_str(), ".", &payload].concat().as_bytes())?;
     let body = json!({
         "protected": protected,
         "payload": payload,
@@ -189,6 +189,9 @@ pub fn sign_flattened(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const READ: &str = "a well-formed JWS should read";
+    const SIGNS: &str = "an HMAC key should sign";
 
     /// A shared secret signing HS256, as a test's key.
     struct Shared;
@@ -226,7 +229,7 @@ mod tests {
     #[test]
     fn a_compact_jws_is_split_at_its_two_dots_and_decoded() {
         let text = compact(r#"{"alg":"HS256","kid":"k1"}"#, "payload");
-        let jws = Jws::read_compact(&format!(" {text} ")).expect("three parts");
+        let jws = Jws::read_compact(&format!(" {text} ")).expect(READ);
 
         assert_eq!(jws.algorithm(), Some("HS256"));
         assert_eq!(jws.key_id(), Some("k1"));
@@ -237,15 +240,17 @@ mod tests {
 
     #[test]
     fn a_compact_jws_without_three_good_parts_is_refused_by_name() {
-        let two = Jws::read_compact("only.two").expect_err("two parts");
+        let two = Jws::read_compact("only.two").expect_err("two parts should be refused");
         assert!(two.message.contains("three parts"), "{two}");
 
         let header = encode_url_unpadded(br#"{"alg":"none"}"#);
-        let payload = Jws::read_compact(&format!("{header}.b!!.aQ")).expect_err("payload");
+        let payload = Jws::read_compact(&format!("{header}.b!!.aQ"))
+            .expect_err("a payload not base64url should be refused");
         assert!(payload.message.contains("payload"), "{payload}");
 
         let twice = compact(r#"{"alg":"none","alg":"HS256"}"#, "x");
-        let failure = Jws::read_compact(&twice).expect_err("a header named twice");
+        let failure = Jws::read_compact(&twice)
+            .expect_err("a header naming a member twice should be refused");
         assert!(failure.message.contains("header"), "{failure}");
         assert!(failure.message.contains("twice"), "{failure}");
     }
@@ -255,8 +260,8 @@ mod tests {
         let mut header = Map::new();
         header.insert("nonce".to_string(), Value::String("n1".to_string()));
         header.insert("alg".to_string(), Value::String("none".to_string()));
-        let body = sign_flattened(header, b"{\"a\":1}", &Shared).expect("signed");
-        let jws = Jws::read_flattened(&body).expect("read");
+        let body = sign_flattened(header, b"{\"a\":1}", &Shared).expect(SIGNS);
+        let jws = Jws::read_flattened(&body).expect(READ);
 
         assert_eq!(
             jws.algorithm(),
@@ -268,22 +273,23 @@ mod tests {
         let expected = codec::digest::hmac_sha256(b"shared", jws.signing_input.as_bytes());
         assert_eq!(jws.signature, expected);
 
-        let empty = sign_flattened(Map::new(), b"", &Shared).expect("signed");
-        assert_eq!(Jws::read_flattened(&empty).expect("read").payload, b"");
+        let empty = sign_flattened(Map::new(), b"", &Shared).expect(SIGNS);
+        assert_eq!(Jws::read_flattened(&empty).expect(READ).payload, b"");
     }
 
     #[test]
     fn a_flattened_jws_missing_a_member_padded_or_named_twice_is_refused() {
         let missing = br#"{"protected":"e30","signature":"aQ"}"#;
-        let failure = Jws::read_flattened(missing).expect_err("no payload");
+        let refused = "the JWS should be refused";
+        let failure = Jws::read_flattened(missing).expect_err(refused);
         assert_eq!(failure.message, "the JWS has no `payload` member");
 
         let padded = br#"{"protected":"e30","payload":"aGk=","signature":"aQ"}"#;
-        let failure = Jws::read_flattened(padded).expect_err("padded");
+        let failure = Jws::read_flattened(padded).expect_err(refused);
         assert!(failure.message.contains("payload is padded"), "{failure}");
 
         let twice = br#"{"protected":"e30","payload":"","payload":"aGk","signature":"aQ"}"#;
-        let failure = Jws::read_flattened(twice).expect_err("named twice");
+        let failure = Jws::read_flattened(twice).expect_err(refused);
         assert!(failure.message.contains("twice"), "{failure}");
     }
 
