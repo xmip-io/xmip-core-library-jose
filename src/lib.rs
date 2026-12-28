@@ -41,6 +41,8 @@ pub mod jwk;
 pub mod jws;
 pub mod jwt;
 mod members;
+#[cfg(feature = "key")]
+pub mod signing;
 
 /// Why a JOSE object or key is not what it was read as, in words.
 #[derive(Clone, Debug, Eq, PartialEq)]

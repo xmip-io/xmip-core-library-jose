@@ -10,9 +10,10 @@ capability; this crate is the format.
 | Item | What it is |
 | --- | --- |
 | `base64url` | A JOSE part read strictly by the estate's one decoder (`codec::base64`), its padding refused: RFC 7515 section 2 omits it |
-| `jws` | `Algorithm` — HS256, RS256, ES256, named exactly; `Jws` — a protected header, a payload and a signature, read from the compact serialization or the flattened JSON one, the header's and the body's member names each named once; `sign_flattened`, a payload signed by a `SigningKey`, the seam a key that signs is, the header's `alg` the key's; `is_compact`, the shape that tells a JWT from an opaque token |
+| `jws` | `Algorithm` — HS256, RS256, ES256, named exactly; `Jws` — a protected header, a payload and a signature, read from the compact serialization or the flattened JSON one, the header's and the body's member names each named once; `sign_flattened`, a payload signed by a `SigningKey`, the seam a key that signs is, the header's `alg` the key's; `sign_compact`, the same in the compact serialization a JWT is; `is_compact`, the shape that tells a JWT from an opaque token |
 | `jwt` | `Token` — a compact JWS whose payload is a claims set, every member named once: a claim by name, a numeric claim, a string-or-array claim, and the registered claims `iss`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti` |
 | `jwk` (feature `key`) | `Key` — a shared secret for HS256, an RSA public key for RS256, a P-256 public key for ES256, each serving one algorithm under the `kid` it answers to; read from a JWK, SPKI PEM, a modulus and exponent, coordinates or a point; a P-256 key written as a JWK, with its thumbprint (RFC 7638). `KeySet` — the keys a node verifies with, read from a JWK Set document, and the one rule for choosing a key: the one the JWS names, which must serve its algorithm, or every key of the algorithm where it names none |
+| `signing` (feature `key`) | `RsaKey` — an RSA private key read from its PEM (PKCS #8), a `SigningKey` that signs RS256 |
 
 **A refusal is `JoseError`**, a message in words. The identify,
 authenticate and provision capabilities take it into their own errors with

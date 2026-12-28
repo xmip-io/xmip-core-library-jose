@@ -32,8 +32,12 @@ tls = { workspace = true, optional = true }
 [features]
 # The keys a signature is verified with and a JWK describes (`jwk`). Off
 # unless a crate asks for it, so a reader of a token's claims — the first
-# gate — never builds a signature verifier.
+# gate — never builds a signature verifier; and the RSA key a service
+# account signs with (`signing`).
 key = ["dep:aws-lc-rs", "dep:tls"]
+# A signing key made for the tests of what signs with one, never in a
+# production build (ADR-0044).
+test-support = ["key"]
 
 [dev-dependencies]
 # The crate tests its own keys: a dev-dependency on itself is how Cargo

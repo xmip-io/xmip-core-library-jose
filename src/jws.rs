@@ -1,7 +1,7 @@
 //! The JSON Web Signature (RFC 7515): a protected header, a payload and a
 //! signature over the two, read from the compact serialization a JWT
 //! travels in (section 7.1) or the flattened JSON serialization an ACME
-//! request is (section 7.2.2), and written flattened by a key that signs;
+//! request is (section 7.2.2), and written in either by a key that signs;
 //! and the three algorithms named here.
 //!
 //! RFC 7518 section 3.1 makes HS256 required and RS256 and ES256
@@ -159,6 +159,38 @@ pub trait SigningKey {
     fn sign(&self, input: &[u8]) -> Result<Vec<u8>>;
 }
 
+/// The two parts a JWS signs and its signature, each base64url: the
+/// protected header, `header`'s members with `alg` the key's, the payload,
+/// and `key`'s signature over both.
+fn signed(
+    mut header: Map<String, Value>,
+    payload: &[u8],
+    key: &(impl SigningKey + ?Sized),
+) -> Result<[String; 3]> {
+    header.insert(
+        "alg".to_string(),
+        Value::String(key.algorithm().name().to_string()),
+    );
+    let protected = encode_url_unpadded(Value::Object(header).to_string().as_bytes());
+    let payload = encode_url_unpadded(payload);
+    let signature = key.sign([protected.as_str(), ".", &payload].concat().as_bytes())?;
+    Ok([protected, payload, encode_url_unpadded(&signature)])
+}
+
+/// `payload` signed by `key` in the compact serialization, which a JWT
+/// travels in, `header`'s members beside the `alg` of the key.
+///
+/// # Errors
+///
+/// Where the key does not sign.
+pub fn sign_compact(
+    header: Map<String, Value>,
+    payload: &[u8],
+    key: &(impl SigningKey + ?Sized),
+) -> Result<String> {
+    Ok(signed(header, payload, key)?.join("."))
+}
+
 /// `payload` signed by `key` in the flattened JSON serialization, the
 /// protected header `header`'s members with `alg` the key's: the body, as
 /// bytes.
@@ -167,21 +199,15 @@ pub trait SigningKey {
 ///
 /// Where the key does not sign.
 pub fn sign_flattened(
-    mut header: Map<String, Value>,
+    header: Map<String, Value>,
     payload: &[u8],
     key: &(impl SigningKey + ?Sized),
 ) -> Result<Vec<u8>> {
-    header.insert(
-        "alg".to_string(),
-        Value::String(key.algorithm().name().to_string()),
-    );
-    let protected = encode_url_unpadded(Value::Object(header).to_string().as_bytes());
-    let payload = encode_url_unpadded(payload);
-    let signature = key.sign([protected.as_str(), ".", &payload].concat().as_bytes())?;
+    let [protected, payload, signature] = signed(header, payload, key)?;
     let body = json!({
         "protected": protected,
         "payload": payload,
-        "signature": encode_url_unpadded(&signature),
+        "signature": signature,
     });
     Ok(body.to_string().into_bytes())
 }
