@@ -29,7 +29,7 @@ first gate, builds no signature verifier.
 
 Who uses it: the identify capability (the token a property carries, the
 principal its claims name) and its `jwt` and `oidc` technologies;
-`xmip-core-authenticate-jwt` and `-oidc`, which verify with its keys; the
+`xmip-core-identity-jwt` and `-oidc`, which verify with its keys; the
 provision capability, whose P-256 key pair is a `SigningKey`; ACME's
 client and the cluster authority that serves ACME (`internal-ca`), whose
 requests are flattened JWS and whose accounts are JWKs. Each of them once
