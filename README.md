@@ -27,7 +27,7 @@ section 3.3). A P-256 point is on the curve, whoever handed it over. The
 `key` feature brings both in; without it a reader of a token's claims, the
 first gate, builds no signature verifier.
 
-Who uses it: the identify capability (the token a property carries, the
+Who uses it: the identity capability (the token a property carries, the
 principal its claims name) and its `jwt` and `oidc` technologies;
 `xmip-core-identity-jwt` and `-oidc`, which verify with its keys; the
 provision capability, whose P-256 key pair is a `SigningKey`; ACME's
